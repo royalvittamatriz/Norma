@@ -54,6 +54,51 @@ type WebFetchConfig struct {
 	// without Proxy or CACert: with DialContext set (and no InsecureTLS) it uses
 	// the http.DefaultTransport clone, keep-alive disabled.
 	DisableDirectRetry bool
+
+	// UserAgent, when set, replaces the default "norma/0.4" on every request
+	// this tool makes. Empty keeps the default.
+	UserAgent string
+	// Headers, when set, are applied to every request AFTER the user-agent is
+	// resolved. A "user-agent" entry here would therefore override the
+	// resolved UA — callers that only mean the UA should use UserAgent/UAFunc.
+	Headers map[string]string
+	// UAFunc, when set, decides the user-agent PER REQUEST, after the static
+	// fields: a non-empty return wins over UserAgent/default, an empty one
+	// falls back. Per-request hooks keep origin-scoped identities expressible
+	// (the caller decides from req.URL); both the primary and the direct-retry
+	// request go through it.
+	UAFunc func(req *http.Request) string
+	// HeadersFunc, when set, contributes per-request headers LAST (overriding
+	// anything above); return nil for none.
+	HeadersFunc func(req *http.Request) map[string]string
+}
+
+// fetchDefaultUserAgent is the historical wire identity of this tool.
+const fetchDefaultUserAgent = "norma/0.4"
+
+// applyFetchIdentity resolves one request's identity through the WebFetchConfig
+// precedence chain — default < UserAgent < UAFunc, then Headers, then
+// HeadersFunc last — so the primary and the direct-retry paths always stamp
+// identically and callers get a single, per-URL-decidable identity.
+func applyFetchIdentity(cfg WebFetchConfig, req *http.Request) {
+	ua := cfg.UserAgent
+	if ua == "" {
+		ua = fetchDefaultUserAgent
+	}
+	if cfg.UAFunc != nil {
+		if v := strings.TrimSpace(cfg.UAFunc(req)); v != "" {
+			ua = v
+		}
+	}
+	req.Header.Set("User-Agent", ua)
+	for k, v := range cfg.Headers {
+		req.Header.Set(k, v)
+	}
+	if cfg.HeadersFunc != nil {
+		for k, v := range cfg.HeadersFunc(req) {
+			req.Header.Set(k, v)
+		}
+	}
 }
 
 // NewWebFetch builds the WebFetch tool: fetches a URL over HTTP(S) and returns
@@ -233,14 +278,14 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 		if err != nil {
 			return Errorf("Error: " + err.Error()), nil
 		}
-		req.Header.Set("user-agent", "norma/0.4")
+		applyFetchIdentity(cfg, req)
 		resp, err := client.Do(req)
 		// One direct retry when the proxied attempt failed for a proxy-caused reason.
 		// A non-proxy error (bad host, caller timeout/cancel) is returned as-is — a
 		// direct retry wouldn't fix it. The direct response is NOT captured by the proxy.
 		if err != nil && direct != nil && proxyLikelyErr(err) {
 			if r2, e2 := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil); e2 == nil {
-				r2.Header.Set("user-agent", "norma/0.4")
+				applyFetchIdentity(cfg, r2)
 				if resp2, err2 := direct.Do(r2); err2 == nil {
 					resp, err = resp2, nil
 				} else {
