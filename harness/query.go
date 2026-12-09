@@ -20,7 +20,12 @@ type QueryInput struct {
 	Provider        llm.Provider
 	System          []string
 	DynamicBoundary int
-	Messages        []llm.Message // conversation including the latest user turn
+	// CacheHistoryBreakpoint stamps each model request with a message-level
+	// cache breakpoint (len(messages)-2): everything before the fresh volatile
+	// turn becomes pinned prompt-cache prefix. Providers that auto-cache ignore
+	// it. Off by default.
+	CacheHistoryBreakpoint bool
+	Messages               []llm.Message // conversation including the latest user turn
 	// SystemReminder, when non-empty, is prepended as the first message on each
 	// model call. It is not stored in conversation history — the host builds it
 	// fresh per Prompt call so it never accumulates across turns.
@@ -817,6 +822,14 @@ func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exe
 		Tools:           schemas,
 		MaxTokens:       l.maxTokens(),
 		Temperature:     l.in.Temperature,
+	}
+	if l.in.CacheHistoryBreakpoint && len(msgs) >= 2 {
+		// Pin every message before the final (fresh, volatile) one. Stamped per
+		// model call, so mid-round the breakpoint deepens with the transcript
+		// and each follow-up call reads the grown prefix incrementally from
+		// cache. requestMessages()/Compactor projections that rewrite history
+		// legitimately miss once — the fold is rare, the re-bill is not.
+		req.CacheBreakpointMsg = len(msgs) - 2
 	}
 	if l.in.NonStreaming {
 		return l.completeAndExecute(req)

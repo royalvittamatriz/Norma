@@ -62,9 +62,19 @@ func (p *anthropicProvider) buildBody(req CompletionRequest, stream bool) ([]byt
 		thinkingType = req.Thinking
 		thinkingEnabled = req.Thinking == "enabled"
 	}
+	msgs := mergeAdjacentSameRole(filterThinkingBlocks(req.Messages, thinkingEnabled))
+	// Onda 21 cache fix: pin the conversation history. The breakpoint lands on
+	// the last block of message CacheBreakpointMsg (callers stamp len-2, i.e.
+	// everything before the fresh volatile turn), so the NEXT request — same
+	// prefix plus one appended turn — reads the whole pinned prefix from cache
+	// instead of re-billing it. Copy-on-write inside the marker keeps the
+	// caller's history free of stale breakpoints.
+	if idx := req.CacheBreakpointMsg; idx >= 0 && idx < len(msgs) {
+		markLastBlockCacheable(&msgs[idx])
+	}
 	body := anthropicReq{
 		Model:         p.cfg.Model,
-		Messages:      mergeAdjacentSameRole(filterThinkingBlocks(req.Messages, thinkingEnabled)),
+		Messages:      msgs,
 		MaxTokens:     maxTok,
 		Temperature:   req.Temperature,
 		StopSequences: req.Stop,
@@ -81,6 +91,23 @@ func (p *anthropicProvider) buildBody(req CompletionRequest, stream bool) ([]byt
 		body.OutputConfig = &anthropicOutputConfig{Effort: p.cfg.ReasoningEffort}
 	}
 	return json.Marshal(body)
+}
+
+// markLastBlockCacheable places the ephemeral cache breakpoint on the LAST
+// content block of m. Anthropic caches everything up to and including a
+// breakpoint block, so stamping the pre-volatile message pins the full prefix.
+// The content slice is copied first: filterThinkingBlocks' zero-copy path can
+// share the caller's history backing array, and a stamp that leaked there
+// would reappear on every replayed turn (and stack breakpoints past the API
+// limit).
+func markLastBlockCacheable(m *Message) {
+	if len(m.Content) == 0 {
+		return
+	}
+	nc := make([]ContentBlock, len(m.Content))
+	copy(nc, m.Content)
+	nc[len(nc)-1].CacheControl = map[string]any{"type": "ephemeral"}
+	m.Content = nc
 }
 
 // buildAnthropicSystem splits the system prompt at DynamicBoundary, placing a

@@ -38,6 +38,13 @@ type Options struct {
 	AppendSystemPrompt []string
 	DynamicBoundary    int
 
+	// CacheHistoryBreakpoint enables message-level prompt caching: every model
+	// call pins the conversation prefix (everything before the fresh volatile
+	// turn) with an ephemeral breakpoint, so long sessions re-read their
+	// history from cache instead of re-billing it. Honored by Anthropic;
+	// auto-caching providers ignore it. Off by default.
+	CacheHistoryBreakpoint bool
+
 	// Tools the agent may call. Defaults to tool.DefaultTools().
 	Tools []tool.CoreTool
 
@@ -543,6 +550,7 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		Provider:                s.opts.Provider,
 		System:                  s.system(),
 		DynamicBoundary:         s.opts.DynamicBoundary,
+		CacheHistoryBreakpoint:  s.opts.CacheHistoryBreakpoint,
 		Messages:                s.messages,
 		SystemReminder:          buildSystemReminder(reminderExtra),
 		Tools:                   s.registry,

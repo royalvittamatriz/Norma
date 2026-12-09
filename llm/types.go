@@ -85,6 +85,13 @@ type ContentBlock struct {
 	ToolUseID string         `json:"tool_use_id,omitempty"`
 	Content   []ContentBlock `json:"content,omitempty"`
 	IsError   bool           `json:"is_error,omitempty"`
+
+	// CacheControl marks this block as a prompt-cache breakpoint when the
+	// provider supports it (Anthropic: {"type":"ephemeral"}, optional "ttl").
+	// The request builder sets it on the last block of the pinned history
+	// message; empty everywhere else. Copy-on-write when stamped, so the
+	// caller's history never carries a stale breakpoint into the next round.
+	CacheControl map[string]any `json:"cache_control,omitempty"`
 }
 
 // MarshalJSON keeps the "thinking" key on thinking blocks even when it is
@@ -201,11 +208,16 @@ type CompletionRequest struct {
 	// from per-request dynamic content; providers may set a cache breakpoint
 	// there (FR-02.2). 0 disables.
 	DynamicBoundary int
-	Messages        []Message
-	Tools           []ToolSchema
-	MaxTokens       int
-	Temperature     *float64
-	Stop            []string
+	// CacheBreakpointMsg is the index in Messages whose LAST content block
+	// receives an ephemeral cache breakpoint, pinning the whole conversation
+	// prefix for provider-side prompt caching (Anthropic). -1 (default)
+	// disables. Providers that auto-cache (OpenAI-compatible) ignore it.
+	CacheBreakpointMsg int
+	Messages           []Message
+	Tools              []ToolSchema
+	MaxTokens          int
+	Temperature        *float64
+	Stop               []string
 	// Thinking overrides the provider's thinking mode for THIS request only:
 	// "" inherits Config.ThinkingType; "enabled"/"disabled" force that mode.
 	// Compaction's summary call sets "disabled" so the summarizer never spends
